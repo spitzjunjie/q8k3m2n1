@@ -3,10 +3,10 @@
   "mode": "static",
   "start": "20260818",
   "units": 12.876087316802778,
-  "cash": 40114.405172509214,
+  "cash": 40116.50999238981,
   "target": 0.6,
   "pending": null,
-  "cash_rate": 0.0129,
+  "cash_rate": 0.013309999999999999,
   "total_cost": 60.00327508110337,
   "history": [
     {
@@ -834,6 +834,16 @@
       "position": 0.6,
       "cash_rate": 0.0129,
       "equity": 91522.72
+    },
+    {
+      "date": "20261218",
+      "open": 4008.4424,
+      "close": 3990.6961,
+      "ma": 4531.21,
+      "signal": "hold",
+      "position": 0.6,
+      "cash_rate": 0.013309999999999999,
+      "equity": 91501.06
     }
   ]
 }

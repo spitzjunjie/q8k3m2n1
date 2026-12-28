@@ -3,10 +3,10 @@
   "mode": "ma200",
   "start": "20260818",
   "units": 0.0,
-  "cash": 99739.430067095,
+  "cash": 99744.62828062766,
   "target": 0.0,
   "pending": null,
-  "cash_rate": 0.012905,
+  "cash_rate": 0.01322,
   "total_cost": 119.40449650949134,
   "history": [
     {
@@ -900,6 +900,16 @@
       "position": 0.0,
       "cash_rate": 0.012905,
       "equity": 99739.43
+    },
+    {
+      "date": "20261228",
+      "open": 3891.6091,
+      "close": 3899.9587,
+      "ma": 4509.21,
+      "signal": "cash",
+      "position": 0.0,
+      "cash_rate": 0.01322,
+      "equity": 99744.63
     }
   ]
 }

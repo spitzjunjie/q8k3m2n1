@@ -56,8 +56,7 @@ def main():
     dv, _ = fetch_adj_close(pro, '512890.SH', START, end)
     cash, _ = fetch_adj_close(pro, '511360.SH', START, end)
     if not (hs and dv and cash):
-        print('数据缺失或尚无交易日，跳过')
-        return
+        raise RuntimeError('行情数据缺失（510310 / 512890 / 511360），本次不更新')
     dates, eq_s, eq_b = compute(hs, dv, cash)
     if len(dates) < 2:
         print(f'仅 {len(dates)} 个交易日，等待更多数据')
@@ -70,7 +69,10 @@ def main():
            'history': [{'date': d, 'S': round(x, 4), 'B': round(y, 4)}
                        for d, x, y in zip(dates, eq_s, eq_b, strict=True)]}
     os.makedirs('output', exist_ok=True)
-    json.dump(out, open(OUT_FILE, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    tmp = OUT_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, OUT_FILE)      # 整体替换，避免留下半个文件
     print(f'[红利低波卫星前向] {START} ~ {dates[-1]}，{len(dates)} 个交易日'
           f'（{"已满" if out["evaluable"] else "未满"} {MIN_DAYS} 日评估门槛）')
     print(f"S 40/20/40: 累计 {s['total_return'] * 100:+.2f}%  最大回撤 {s['max_drawdown'] * 100:.2f}%")

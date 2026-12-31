@@ -4,6 +4,9 @@ on:
   schedule:
     # UTC 12:17 ≈ 北京时间 20:17，工作日（避开整点/半点的定时任务高峰，GitHub 实际常延迟数小时）
     - cron: '17 12 * * 1-5'
+    # 补跑：GitHub 定时任务会延迟甚至跳过（2026-12 实测最晚拖到次日 18 点）。
+    # 账本可重复运行，已记账的交易日会自动跳过。UTC 20:43 ≈ 次日北京时间 04:43
+    - cron: '43 20 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -31,32 +34,29 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: 运行资产配置回测
+      # 账本必须先于回测运行：回测报错不能连累当天记账
+      - name: 运行三个模拟账本（互不影响）
+        id: ledgers
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+        shell: bash
         run: |
-          set -o pipefail
+          set -uo pipefail     # 有 pipefail，脚本报错才不会被 tee 掩盖
           mkdir -p logs
-          python asset_allocation_backtest.py 2>&1 | tee logs/asset_allocation.txt
-
-      - name: 上传结果
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: asset-allocation-${{ github.run_number }}
-          path: output/asset_allocation_results.json
-          retention-days: 30
-
-      - name: 运行 MA200 模拟盘（每日记一条）
-        env:
-          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
-        run: |
-          mkdir -p logs
-          python ma200_paper_trade.py 2>&1 | tee logs/ma200_paper.txt
+          failed=""
+          run() {
+            local name="$1"; shift
+            if ! "$@" 2>&1 | tee "logs/${name}.txt"; then
+              failed="${failed} ${name}"
+              echo "::error::账本 ${name} 运行失败"
+            fi
+          }
+          run ma200 python ma200_paper_trade.py
           # 静态 60/40 账本（实盘主线），MA200 账本保留作对照
-          python ma200_paper_trade.py --static 2>&1 | tee logs/static6040_paper.txt
+          run static6040 python ma200_paper_trade.py --static
           # 红利低波卫星前向检验（预注册 docs/knowledge/10，2026-10-08 起，无状态重算）
-          python satellite_paper_trade.py 2>&1 | tee logs/satellite_paper.txt
+          run satellite python satellite_paper_trade.py
+          echo "failed=${failed# }" >> "$GITHUB_OUTPUT"
 
       - name: 提交模拟盘状态
         run: |
@@ -79,4 +79,29 @@ jobs:
             sleep 5
           done
           echo "::error::模拟盘状态推送失败"
+          exit 1
+
+      - name: 运行资产配置回测
+        env:
+          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          python asset_allocation_backtest.py 2>&1 | tee logs/asset_allocation.txt
+
+      - name: 上传结果
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: asset-allocation-${{ github.run_number }}
+          path: output/asset_allocation_results.json
+          retention-days: 30
+
+      # 成功的账本已提交；只要有一个失败，整个任务就必须变红，健康检查随后发飞书告警
+      - name: 汇总账本结果
+        if: ${{ always() && steps.ledgers.outputs.failed != '' }}
+        env:
+          FAILED: ${{ steps.ledgers.outputs.failed }}
+        run: |
+          echo "::error::以下账本运行失败：${FAILED}"
           exit 1

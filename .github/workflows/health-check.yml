@@ -1,37 +1,53 @@
 name: 数据健康检查
 
-# 每个工作日检查静态 60/40 模拟盘（output/static6040_paper_state.json）是否仍在记账。
-# GitHub 定时任务（每日回测）是 best-effort，可能延迟/跳过且无通知，
-# （2026-10-03 前检查的是已停用的选股回测 strategy_data.json）
-# 过期则发飞书告警（覆盖"定时跳过无感知"的问题）。
+# 检查三个模拟账本是否漏记、再平衡是否做对，有问题发飞书。逻辑见 .github/scripts/health_check.py
+#   - 账本任务一结束就检查：失败立即告警，再平衡日发回执
+#   - 每个交易日次日晚上再定时检查一次：覆盖"定时任务被跳过、根本没运行"
 
 on:
+  workflow_run:
+    workflows: ["资产配置回测"]
+    types: [completed]
   schedule:
-    - cron: '47 14 * * 1-5'   # 工作日 22:47 北京（避开整点高峰）
+    - cron: '23 13 * * 2-6'   # 北京时间周二至周六 21:23，检查前一交易日（截止时间为 20:00）
   workflow_dispatch:
+    inputs:
+      test_alert:
+        description: '只发一条飞书测试消息'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   health-check:
+    # 只响应 main 上的账本任务
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.head_branch == 'main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: main        # 取账本任务刚提交的最新状态
 
       - name: 设置 Python
         uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
-      - name: 安装 requests（告警用）
+      - name: 安装 requests
         run: pip install requests -q
 
-      - name: 检查数据新鲜度
+      - name: 检查账本
         env:
+          TUSHARE_TOKEN:     ${{ secrets.TUSHARE_TOKEN }}
           FEISHU_APP_ID:     ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_RECEIVE_ID: ${{ secrets.FEISHU_RECEIVE_ID }}
+          TEST_ALERT:            ${{ inputs.test_alert }}
+          LEDGER_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          LEDGER_RUN_STARTED:    ${{ github.event.workflow_run.run_started_at }}
+          LEDGER_RUN_URL:        ${{ github.event.workflow_run.html_url }}
         run: python .github/scripts/health_check.py

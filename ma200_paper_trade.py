@@ -84,7 +84,10 @@ def process_day(state, bar, cash_rate):
         state['total_cost'] += cost
         state['target'] = order
         state['pending'] = None
-        trade = {'reason': reason, 'price': op, 'to': order, 'cost': round(cost, 2)}
+        # before/after：按成交价计的调仓前后股票占比，供再平衡回执核对
+        trade = {'reason': reason, 'price': op, 'to': order, 'cost': round(cost, 2),
+                 'before': round(stock_val / equity_open, 6),
+                 'after': round(desired / (equity_open - cost), 6)}
 
     equity = state['units'] * cl + state['cash']
     if state.get('mode') == 'static':
@@ -116,29 +119,59 @@ def replay(state, bars, rates, fallback=CASH_FALLBACK_ANNUAL):
     return len(todo)
 
 
+class LedgerError(RuntimeError):
+    """账本文件存在但不可信。宁可停下来报错，也不能悄悄新开账本。"""
+
+
+def read_ledger(path):
+    """读取并校验账本文件；损坏或结构不对时抛 LedgerError，不改动原文件。"""
+    try:
+        with open(path, encoding='utf-8') as f:
+            st = json.load(f)
+    except (OSError, ValueError) as e:
+        raise LedgerError(f'账本 {path} 无法读取：{e}。请从 git 历史恢复后重跑') from e
+    if not isinstance(st, dict) or not isinstance(st.get('history'), list):
+        raise LedgerError(f'账本 {path} 结构异常（缺少 history）。请从 git 历史恢复后重跑')
+    if st.get('version') == VERSION:
+        missing = [k for k in ('start', 'units', 'cash', 'target', 'pending') if k not in st]
+        if missing or not st['history']:
+            raise LedgerError(f'账本 {path} 内容不完整（缺少 {missing or "历史记录"}）。请从 git 历史恢复后重跑')
+    return st
+
+
+def write_ledger(path, state):
+    """先写临时文件再整体替换，避免写到一半中断留下半个账本。"""
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
 def load_static_state():
     """读取静态 60/40 账本；不存在则从 STATIC_START 开新账本（回放已实现的历史数据，无参数可调）。"""
-    if os.path.exists(STATIC_STATE_FILE):
-        try:
-            return json.load(open(STATIC_STATE_FILE, encoding='utf-8'))
-        except Exception:
-            pass
-    return new_state(STATIC_START, mode='static')
+    if not os.path.exists(STATIC_STATE_FILE):
+        return new_state(STATIC_START, mode='static')
+    st = read_ledger(STATIC_STATE_FILE)
+    if st.get('version') != VERSION:
+        raise LedgerError(f'账本 {STATIC_STATE_FILE} 版本不符：{st.get("version")}')
+    return st
 
 
 def load_state():
     """读取 v2 状态；遇到 v1 状态则归档并以原起始日开一个 v2 新账本（按新口径回放）。"""
+    archived = os.path.exists(STATE_FILE_V1)
     if not os.path.exists(STATE_FILE):
+        if archived:     # 有 v1 归档说明账本早已建立，缺失是异常，不是首次运行
+            raise LedgerError(f'账本 {STATE_FILE} 丢失。请从 git 历史恢复后重跑')
         return new_state()
-    try:
-        old = json.load(open(STATE_FILE, encoding='utf-8'))
-    except Exception:
-        return new_state()
+    old = read_ledger(STATE_FILE)
     if old.get('version') == VERSION:
         return old
-    if not os.path.exists(STATE_FILE_V1):
-        shutil.copyfile(STATE_FILE, STATE_FILE_V1)
-        print(f'检测到 v1 状态，已归档到 {STATE_FILE_V1}，按 v2 口径从 {old.get("start")} 起回放')
+    if archived or 'version' in old:
+        raise LedgerError(f'账本 {STATE_FILE} 版本不符：{old.get("version")}')
+    shutil.copyfile(STATE_FILE, STATE_FILE_V1)
+    print(f'检测到 v1 状态，已归档到 {STATE_FILE_V1}，按 v2 口径从 {old.get("start")} 起回放')
     return new_state(old.get('start'))
 
 
@@ -149,8 +182,7 @@ def main():
     df = fetch_hs300(pro)
     bars = build_bars(df)
     if not bars or bars[-1]['ma'] is None:
-        print(f'数据不足 {MA} 日，无法判断信号')
-        return
+        raise RuntimeError(f'行情数据不足 {MA} 日，无法记账')
     state = load_static_state() if static else load_state()
     if state['start'] is None:
         state['start'] = bars[-1]['date']
@@ -163,8 +195,7 @@ def main():
         print(f"今日({last['date']})已记账：净值 {last['equity']:,.2f}，仓位 {last['position'] * 100:.0f}%"
               f"（重复运行同一交易日会自动跳过）")
         return
-    os.makedirs('output', exist_ok=True)
-    json.dump(state, open(state_file, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    write_ledger(state_file, state)
 
     history = state['history']
     last = history[-1]

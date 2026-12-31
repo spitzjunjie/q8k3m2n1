@@ -88,3 +88,52 @@ def test_static_state_starts_at_fixed_date(tmp_path, monkeypatch):
     monkeypatch.setattr(pt, 'STATIC_STATE_FILE', str(tmp_path / 'none.json'))
     st = pt.load_static_state()
     assert st['mode'] == 'static' and st['start'] == pt.STATIC_START
+
+
+# ---- 账本损坏 / 丢失：必须停下报错，不能悄悄新开账本
+@pytest.fixture
+def paths(tmp_path, monkeypatch):
+    for k in ('STATE_FILE', 'STATE_FILE_V1', 'STATIC_STATE_FILE'):
+        monkeypatch.setattr(pt, k, str(tmp_path / f'{k}.json'))
+    return tmp_path
+
+
+@pytest.mark.parametrize('content', ['', '{"version": 2, "history": [', '[]', '{"version": 2}',
+                                     '{"version": 2, "history": []}'])
+def test_corrupt_ledger_stops_and_is_untouched(paths, content):
+    for f, load in ((pt.STATE_FILE, pt.load_state), (pt.STATIC_STATE_FILE, pt.load_static_state)):
+        with open(f, 'w', encoding='utf-8') as fh:
+            fh.write(content)
+        with pytest.raises(pt.LedgerError):
+            load()
+        assert open(f, encoding='utf-8').read() == content
+
+
+def test_missing_ledger_after_v1_archive_is_error_but_first_run_is_ok(paths):
+    assert pt.load_state()['history'] == []
+    open(pt.STATE_FILE_V1, 'w').write('{}')
+    with pytest.raises(pt.LedgerError):
+        pt.load_state()
+
+
+def test_v1_ledger_still_migrates_once(paths):
+    pt.write_ledger(pt.STATE_FILE, {'start': '20260818', 'history': [{'date': '20260818'}]})
+    assert pt.load_state()['start'] == '20260818'
+    import os as _os
+    assert _os.path.exists(pt.STATE_FILE_V1)
+
+
+def test_failed_write_keeps_old_ledger(paths):
+    pt.write_ledger(pt.STATE_FILE, {'a': 1})
+    with pytest.raises(TypeError):
+        pt.write_ledger(pt.STATE_FILE, {'a': object()})
+    assert open(pt.STATE_FILE, encoding='utf-8').read() == '{\n  "a": 1\n}'
+
+
+def test_rebalance_records_share_before_and_after():
+    st = pt.new_state('20260629')
+    pt.process_day(st, bar('20260629', 100, 100, 90), 0.0)
+    pt.process_day(st, bar('20260630', 100, 150, 90), 0.0)
+    t = pt.process_day(st, bar('20260701', 150, 150, 90), 0.0)['trade']
+    assert t['before'] == pytest.approx(0.6923, abs=1e-3)
+    assert t['after'] == pytest.approx(pt.STOCK_PCT, abs=1e-3)

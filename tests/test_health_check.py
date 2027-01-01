@@ -152,6 +152,106 @@ def test_unreadable_ledger_is_a_problem(tmp_path):
     assert len(problems) == 3                                      # 一个损坏、两个缺失
 
 
+# ---- 回撤
+def test_warn_then_pause_each_notified_once():
+    path, seen = [100, 90, 86, 84, 84.5, 86, 84, 79, 78, 81, 79], []
+    for i in range(1, len(path)):
+        a = hc.drawdown_alert(path[:i], path[:i + 1])
+        seen.append(a and a[0])
+    assert [x for x in seen if x] == ['⚠', '🛑']                   # 来回波动不重复
+    assert seen[2] and seen[6]
+
+
+def test_exact_threshold_counts_and_new_high_resets():
+    assert hc.drawdown_level([100, 85]) == 1 and hc.drawdown_level([100, 80]) == 2
+    assert hc.drawdown_level([100, 85.01]) == 0
+    assert hc.drawdown_level([100, 79, 101]) == 0
+    assert hc.drawdown_alert([100, 79, 101], [100, 79, 101, 85]).startswith('⚠️')
+
+
+def test_crossing_during_catch_up_is_not_missed():
+    # 一次补记多天，中途跌破又回升，仍要通知
+    assert hc.drawdown_alert([100, 95], [100, 95, 83, 90]).startswith('⚠️')
+    assert hc.drawdown_alert([100, 95], [100, 78]).startswith('🛑')     # 直接跨两档只发高的
+
+
+def test_pause_message_says_do_not_sell():
+    assert '暂停不等于卖出' in hc.drawdown_alert([100], [100, 78])
+
+
+# ---- 日报：在临时 git 仓库里完整走一遍
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(hc, 'ROOT', str(tmp_path))
+    monkeypatch.setattr(hc, 'inspect', lambda *a, **k: ([], []))
+    monkeypatch.setattr(hc, 'send_feishu', lambda t: sent.append(t) or True)
+    for k in ('TEST_ALERT', 'LEDGER_RUN_CONCLUSION'):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv('LEDGER_RUN_STARTED', '2020-01-01T00:00:00Z')
+    (tmp_path / 'output').mkdir()
+    hc.git('init', '-q')
+
+    def commit(equities, msg='chore: MA200模拟盘更新 x'):
+        pos = {'history': [{'date': f'202701{i + 1:02d}', 'equity': e} for i, e in enumerate(equities)]}
+        sat = {'history': [{'date': '20270101', 'S': 100.0, 'B': 98.0}]}
+        for name, rel in hc.LEDGERS.items():
+            (tmp_path / rel).write_text(json.dumps(sat if name == '红利低波' else pos), encoding='utf-8')
+        hc.git('add', '-A')
+        hc.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', msg, '--allow-empty')
+    return commit, sent
+
+
+def test_daily_report_contents(repo):
+    commit, sent = repo
+    commit([100000, 95000])
+    commit([100000, 95000, 91000])
+    assert hc.main() == 0
+    assert len(sent) == 1 and '回撤 9.0%' in sent[0] and '累计 -9.00%' in sent[0] and '20270103' in sent[0]
+    assert sent[0].count('\n- ') == 4 and '⚠️' not in sent[0]
+
+
+def test_drawdown_alert_leads_report_then_stays_as_note(repo):
+    commit, sent = repo
+    commit([100000, 90000])
+    commit([100000, 90000, 84000])
+    hc.main()
+    commit([100000, 90000, 84000, 84500])
+    hc.main()
+    assert sent[0].startswith('⚠️') and sent[1].startswith('📊') and '已过预警线' in sent[1]
+
+
+def test_rerun_without_new_record_sends_nothing(repo, monkeypatch):
+    commit, sent = repo
+    commit([100000])
+    monkeypatch.setenv('LEDGER_RUN_STARTED', '2099-01-01T00:00:00Z')
+    assert hc.main() == 0 and sent == []
+
+
+def test_later_human_commit_does_not_hide_report(repo):
+    commit, sent = repo
+    commit([100000, 90000])
+    commit([100000, 90000, 84000])
+    hc.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'docs', '--allow-empty')
+    hc.main()
+    assert sent[0].startswith('⚠️')
+
+
+def test_problem_and_report_share_one_message(repo, monkeypatch):
+    commit, sent = repo
+    commit([100000, 99000])
+    monkeypatch.setenv('LEDGER_RUN_CONCLUSION', 'failure')
+    assert hc.main() == 1 and len(sent) == 1
+    assert sent[0].startswith('⚠️ 模拟盘异常') and '📊' in sent[0]
+
+
+def test_undelivered_report_fails_the_job(repo, monkeypatch):
+    commit, _ = repo
+    commit([100000])
+    monkeypatch.setattr(hc, 'send_feishu', lambda t: False)
+    assert hc.main() == 1
+
+
 # ---- 账本任务：直接执行工作流里的脚本
 @pytest.mark.skipif(shutil.which('bash') is None or os.name == 'nt', reason='需要 Linux bash')
 @pytest.mark.parametrize('broken, expect', [('', ''), ('ma200', 'ma200'), ('satellite', 'satellite')])

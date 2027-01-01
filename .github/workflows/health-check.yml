@@ -1,7 +1,7 @@
 name: 数据健康检查
 
 # 检查三个模拟账本是否漏记、再平衡是否做对，有问题发飞书。逻辑见 .github/scripts/health_check.py
-#   - 账本任务一结束就检查：失败立即告警，再平衡日发回执
+#   - 账本任务一结束就检查：失败立即告警，账本有更新则发日报（含回撤预警、再平衡回执）
 #   - 每个交易日次日晚上再定时检查一次：覆盖"定时任务被跳过、根本没运行"
 
 on:
@@ -31,6 +31,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           ref: main        # 取账本任务刚提交的最新状态
+          fetch-depth: 20  # 需要对比更新前的账本，判断回撤是否跨档
 
       - name: 设置 Python
         uses: actions/setup-python@v6

@@ -1,0 +1,50 @@
+name: 账本测试
+
+# 改动账本、健康检查或工作流时自动测试，不通过就标红。全部离线，不需要密钥。
+# 机器人每天提交账本数据不会触发（GITHUB_TOKEN 的推送不触发工作流）。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*.py'
+      - 'core/**'
+      - 'tests/**'
+      - '.github/**'
+  pull_request:
+    paths:
+      - '*.py'
+      - 'core/**'
+      - 'tests/**'
+      - '.github/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      # 只装账本用到的包；完整 requirements.txt 含机器学习库，太慢
+      - name: 安装依赖
+        run: pip install -q "tushare>=1.4,<2" "pandas>=2,<3" "numpy<3" "scipy<2" "requests<3" "python-dotenv<2" six pyyaml pytest
+
+      # 测试文件缺依赖时会自动跳过，看起来仍是通过；先确认依赖都能导入
+      - name: 确认依赖齐全
+        run: python -c "import tushare, pandas, scipy, requests, yaml"
+
+      - name: 运行账本测试
+        run: >
+          pytest -q
+          tests/test_health_check.py
+          tests/test_ma200_paper_trade.py
+          tests/test_satellite_paper_trade.py
+          tests/test_asset_allocation_exec.py

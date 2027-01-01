@@ -9,12 +9,14 @@ on:
     paths:
       - '*.py'
       - 'core/**'
+      - 'verification/**'
       - 'tests/**'
       - '.github/**'
   pull_request:
     paths:
       - '*.py'
       - 'core/**'
+      - 'verification/**'
       - 'tests/**'
       - '.github/**'
   workflow_dispatch:
@@ -48,3 +50,4 @@ jobs:
           tests/test_ma200_paper_trade.py
           tests/test_satellite_paper_trade.py
           tests/test_asset_allocation_exec.py
+          tests/test_independent_backtest.py
